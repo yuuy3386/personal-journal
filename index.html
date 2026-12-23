@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>記録</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#edf4fa;color:#203c56;font:16px/1.6 system-ui,sans-serif}
+main{max-width:780px;margin:auto;padding:18px}
+nav{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:16px}
+section{background:white;border:1px solid #cbdcea;border-radius:12px;padding:16px;margin-bottom:14px}
+button,input,textarea{font:inherit;border:1px solid #9bb6cc;border-radius:7px;padding:8px;color:inherit}
+button{background:white;cursor:pointer}
+button[aria-current="true"],button[type=submit]{background:#285d84;color:white}
+input:not([type=file]),textarea{display:block;width:100%;margin:5px 0 12px}
+textarea{min-height:70px}h1,h2,p{margin-top:0}
+small{color:#446482}article{border-top:1px solid #cbdcea;padding-top:10px}
+article p{white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+<main>
+<section id="login">
+<h1>ログイン</h1>
+<form id="login-form">
+<label>メールアドレス<input id="email" type="email" autocomplete="username" required></label>
+<label>パスワード<input id="password" type="password" autocomplete="current-password" required></label>
+<button type="submit">ログイン</button>
+</form>
+<p id="login-status" role="status"></p>
+</section>
+<div id="app" hidden>
+<nav aria-label="メニュー">
+<button data-view="home">ホーム</button>
+<button data-view="notes">今日・明日の記録</button>
+<button data-view="words">調べた言葉</button>
+<button data-view="history">過去の記録</button>
+<button id="logout">ログアウト</button>
+</nav>
+<p id="status" role="status"></p>
+<section id="home">
+<h1>ホーム</h1><p id="attendance"></p>
+<button id="mic">マイクを使う</button>
+<button id="clock-in">出勤する</button>
+<button id="clock-out">退勤する</button>
+</section>
+<section id="notes" hidden>
+<h2>今日・明日の記録</h2>
+<form id="notes-form">
+<label>本日やること<textarea id="today"></textarea></label>
+<label>振り返り<textarea id="review"></textarea></label>
+<label>明日やること<textarea id="tomorrow"></textarea></label>
+<button type="submit">記録を保存</button>
+</form>
+</section>
+<section id="words" hidden>
+<h2>調べた言葉</h2>
+<form id="word-form">
+<label>言葉・単語<input id="term" required></label>
+<label>意味・メモ<textarea id="meaning"></textarea></label>
+<label>検索ワード（任意）<input id="keywords"></label>
+<button type="submit">言葉を保存</button>
+</form>
+</section>
+<section id="history" hidden>
+<h2>過去の記録</h2>
+<label>検索<input id="query" type="search" placeholder="例：叡智、嘲笑"></label>
+<div id="results"></div>
+<details>
+<summary>Macから記録を取り込む</summary>
+<input id="files" type="file" multiple accept=".json,application/json">
+<button id="import">取り込む</button>
+</details>
+</section>
+</div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js"></script>
+<script>
+const get = id => document.getElementById(id);
+const client = supabase.createClient(
+  'https://cupemexdkypqshaciphp.supabase.co',
+  'sb_publishable_ig8R9BD-0CNjnbK-11pOqQ_npTs4ibj'
+);
+const today = () => {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone:'Asia/Tokyo', year:'numeric', month:'2-digit', day:'2-digit'
+  }).formatToParts(new Date());
+  return ['year','month','day'].map(k => parts.find(p => p.type === k).value).join('-');
+};
+let rows = [];
+let loadedDate = today();
+const say = value => { get('status').textContent = value; };
+const noteFields = ['today','review','tomorrow'];
+const current = () => rows.find(row => row.day === today())?.record || {};
+function render() {
+  const record = current();
+  get('attendance').textContent = today() + ' ｜ ' +
+    [record.in && '出勤 ' + record.in, record.out && '退勤 ' + record.out].filter(Boolean).join('　');
+  const query = get('query').value.trim().normalize('NFKC').toLowerCase();
+  const results = get('results');
+  results.replaceChildren();
+  for (const {day,record:r} of rows) {
+    const lines = [day, r.in && '出勤 '+r.in, r.out && '退勤 '+r.out,
+      r.today && '本日：'+r.today, r.review && '振り返り：'+r.review,
+      r.tomorrow && '明日：'+r.tomorrow, r.keywords,
+      ...(r.words || []).map(w => [w.term,w.meaning,w.keywords].filter(Boolean).join('　'))
+    ].filter(Boolean);
+    if (!lines.join(' ').normalize('NFKC').toLowerCase().includes(query)) continue;
+    const item = document.createElement('article');
+    const text = document.createElement('p');
+    text.textContent = lines.join('\\n');
+    item.append(text);
+    results.append(item);
+  }
+  if (!results.children.length) results.textContent = '該当する記録はありません。';
+}
+async function refresh() {
+  const next = [];
+  for (let start = 0; ; start += 500) {
+    const {data,error} = await client.from('journal_days').select('day,record')
+      .order('day',{ascending:false}).range(start,start+499);
+    if (error) throw new Error(error.message);
+    next.push(...data);
+    if (data.length < 500) break;
+  }
+  rows = next;
+  render();
+}
+function fillNotes() {
+  loadedDate = today();
+  const record = current();
+  const previous = new Date(loadedDate + 'T00:00:00Z');
+  previous.setUTCDate(previous.getUTCDate()-1);
+  const nextNote = rows.find(row => row.day === previous.toISOString().slice(0,10))?.record.tomorrow;
+  for (const key of noteFields) get(key).value = record[key] ?? (key === 'today' ? nextNote || '' : '');
+}
+async function save(change, day = today(), importing = false) {
+  const {data,error} = await client.rpc('journal_save',{entry_date:day,change,importing});
+  if (error) throw new Error(error.message);
+  rows = [{day,record:data},...rows.filter(row => row.day !== day)]
+    .sort((a,b) => b.day.localeCompare(a.day));
+  render();
+  return data;
+}
+function view(name) {
+  for (const button of document.querySelectorAll('[data-view]')) {
+    const active = button.dataset.view === name;
+    get(button.dataset.view).hidden = !active;
+    button.setAttribute('aria-current',String(active));
+  }
+}
+async function openJournal() {
+  await refresh();
+  fillNotes();
+  get('login').hidden = true;
+  get('app').hidden = false;
+  view('home');
+}
+get('login-form').onsubmit = async event => {
+  event.preventDefault();
+  try {
+    const {error} = await client.auth.signInWithPassword({
+      email:get('email').value,password:get('password').value
+    });
+    if (error) throw new Error('メールアドレスとパスワードを確認してください。');
+    get('password').value = '';
+    await openJournal();
+  } catch (error) { get('login-status').textContent = error.message; }
+};
+get('logout').onclick = async () => {
+  const {error} = await client.auth.signOut();
+  if (error) return say(error.message);
+  location.reload();
+};
+for (const button of document.querySelectorAll('[data-view]')) {
+  button.onclick = () => {
+    view(button.dataset.view);
+    if (button.dataset.view === 'history') refresh().catch(error => say(error.message));
+  };
+}
+get('query').oninput = render;
+get('notes-form').onsubmit = async event => {
+  event.preventDefault();
+  try {
+    await save(Object.fromEntries(noteFields.map(key => [key,get(key).value])),loadedDate);
+    say('記録を保存しました。');
+  } catch (error) { say(error.message); }
+};
+get('word-form').onsubmit = async event => {
+  event.preventDefault();
+  const term = get('term').value.trim();
+  if (!term) return say('言葉を入力してください。');
+  try {
+    await save({word:{term,meaning:get('meaning').value.trim(),keywords:get('keywords').value.trim()}});
+    event.target.reset();
+    say('「'+term+'」を保存しました。');
+  } catch (error) { say(error.message); }
+};
+async function clock(action, voice = false) {
+  try {
+    const record = await save({clock:action});
+    const message = (action === 'in' ? '出勤 ' : '退勤 ') + record[action] + ' を確認しました。';
+    say(message);
+    if (voice && window.speechSynthesis) {
+      const reply = new SpeechSynthesisUtterance(action === 'in' ? 'おはようございます。' : 'お疲れ様でした。');
+      reply.lang = 'ja-JP';
+      speechSynthesis.speak(reply);
+    }
+  } catch (error) { say(error.message); }
+}
+get('clock-in').onclick = () => clock('in');
+get('clock-out').onclick = () => clock('out');
+get('mic').onclick = () => {
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Recognition) return say('出勤・退勤ボタンを使ってください。');
+  const recognition = new Recognition();
+  recognition.lang = 'ja-JP';
+  recognition.onstart = () => say('どうぞ、話してください。');
+  recognition.onerror = () => say('聞き取れませんでした。ボタンでも記録できます。');
+  recognition.onresult = event => {
+    const text = event.results[0][0].transcript.replace(/[\\s。！!、]/g,'');
+    if (text === 'おはようございます') clock('in',true);
+    else if (/^お(?:疲れ|つかれ)(?:様|さま)でした$/.test(text)) clock('out',true);
+    else say('「おはようございます」か「お疲れ様でした」と話してください。');
+  };
+  try { recognition.start(); } catch { say('マイクを起動できませんでした。'); }
+};
+get('import').onclick = async () => {
+  try {
+    const files = [...get('files').files];
+    if (!files.length) return say('JSONファイルを選んでください。');
+    for (const file of files) {
+      const entry = JSON.parse(await file.text());
+      if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(entry.date)) throw new Error('日付の入ったJSONを選んでください。');
+      await save(entry,entry.date,true);
+    }
+    fillNotes();
+    say('記録を取り込みました。');
+  } catch (error) { say(error.message); }
+};
+client.auth.getSession().then(({data,error}) => {
+  if (error) throw error;
+  if (data.session) return openJournal();
+}).catch(error => { get('login-status').textContent = error.message; });
+</script>
+</html>
