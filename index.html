@@ -266,4 +266,151 @@ client.auth.getSession().then(({data,error}) => {
   if (data.session) return openJournal();
 }).catch(error => { get('login-status').textContent = error.message; });
 </script>
+<script>
+(() => {
+  const app = document.getElementById('app');
+  const existingViews = [...app.querySelectorAll('nav [data-view]')];
+  const tab = document.createElement('button');
+  tab.type = 'button';
+  tab.textContent = '今日の１ページ';
+  app.querySelector('nav').prepend(tab);
+
+  const panel = document.createElement('section');
+  panel.hidden = true;
+  panel.innerHTML = `
+    <h2>今日の１ページ</h2>
+    <p id="annual-pages"></p>
+    <p><small>2027年のテーマ　食とからだ ／ 月収30万円を達成する仕組みを作る</small></p>
+    <form id="one-page-form">
+      <label>頭の中を書き出す<textarea id="page-raw" placeholder="1行に1つ。1行だけでも大丈夫です。"></textarea></label>
+      <button id="sort-page" type="button">振り分ける</button>
+      <div id="page-options" aria-live="polite"></div>
+      <label>今日やる１つ<input id="page-choice" placeholder="決めたことを1行"></label>
+      <label>今日のひとこと<textarea id="page-reflection" placeholder="やったことや気づきを1行"></textarea></label>
+      <label><input id="page-rest" type="checkbox"> 今日は休み</label>
+      <button type="submit">今日のページを保存</button>
+    </form>
+    <p id="page-message" role="status"></p>`;
+  app.append(panel);
+
+  const field = id => document.getElementById(id);
+  let openedDay;
+  let dirty = false;
+  function updateCount() {
+    const year = Number(today().slice(0, 4));
+    const total = (Date.UTC(year + 1, 0, 1) - Date.UTC(year, 0, 1)) / 86400000;
+    const count = rows.filter(row => row.day.startsWith(year + '-') && row.record.page).length;
+    field('annual-pages').textContent = year + '年の記録　' + count + '／' + total + '日';
+  }
+  function fillPage() {
+    const page = current().page || {};
+    field('page-raw').value = page.raw || '';
+    field('page-choice').value = page.choice || '';
+    field('page-reflection').value = page.reflection || '';
+    field('page-rest').checked = page.status === 'rest';
+    field('page-options').replaceChildren();
+  }
+  for (const button of existingViews) {
+    button.addEventListener('click', () => {
+      panel.hidden = true;
+      tab.removeAttribute('aria-current');
+    });
+  }
+  tab.onclick = async () => {
+    for (const button of existingViews) {
+      field(button.dataset.view).hidden = true;
+      button.removeAttribute('aria-current');
+    }
+    panel.hidden = false;
+    tab.setAttribute('aria-current', 'true');
+    updateCount();
+    try {
+      await refresh();
+      if (panel.hidden) return;
+      if (openedDay !== today() || !dirty) {
+        openedDay = today();
+        dirty = false;
+        fillPage();
+      }
+      updateCount();
+    } catch (error) {
+      field('page-message').textContent = error.message;
+    }
+  };
+
+  function classify(text) {
+    if (/漢方|薬膳|食養生|生姜|食材を調べ|スープを試/.test(text)) {
+      return ['やる候補', '食とからだの学びや実践につながる。'];
+    }
+    if (/販売|価格|値段|提案|見積|売上|入金/.test(text)) {
+      return ['やる候補', '収入につながるかを確かめられる。'];
+    }
+    if (/テレビ|ネットサーフィン|SNSを見る/.test(text)) {
+      return ['今は後回し', '先に今日の一手を選ぶ。休む時間として選び直せます。'];
+    }
+    if (/掃除|洗濯|片付け/.test(text)) {
+      return ['やってもいい', '暮らしを整える行動。必要なら自分で優先できます。'];
+    }
+    return ['やってもいい', '目的を一言足すと、テーマとの関係が分かりやすくなります。'];
+  }
+  field('one-page-form').addEventListener('input', () => { dirty = true; });
+  field('sort-page').onclick = () => {
+    const out = field('page-options');
+    out.replaceChildren();
+    const items = field('page-raw').value.split(String.fromCharCode(10)).map(x => x.trim()).filter(Boolean);
+    let suggested = false;
+    for (const text of items) {
+      const [label, reason] = classify(text);
+      if (!suggested && !field('page-choice').value.trim() && label === 'やる候補' && !field('page-rest').checked) {
+        field('page-choice').value = text;
+        dirty = true;
+        suggested = true;
+      }
+      const line = document.createElement('p');
+      line.textContent = label + '｜' + text + ' — ' + reason + ' ';
+      const choose = document.createElement('button');
+      choose.type = 'button';
+      choose.textContent = 'これを選ぶ';
+      choose.onclick = () => {
+        field('page-choice').value = text;
+        field('page-rest').checked = false;
+        dirty = true;
+      };
+      line.append(choose);
+      out.append(line);
+    }
+    if (!items.length) out.textContent = 'まず一行書いてください。';
+  };
+  field('one-page-form').onsubmit = async event => {
+    event.preventDefault();
+    const message = field('page-message');
+    const button = event.currentTarget.querySelector('button[type=submit]');
+    if (!openedDay || openedDay !== today()) {
+      message.textContent = '日付を確認するため「今日の１ページ」を開き直してください。';
+      return;
+    }
+    button.disabled = true;
+    try {
+      const {data,error} = await client.rpc('journal_save_page', {
+        entry_date:openedDay,
+        page:{
+          raw:field('page-raw').value.trim(),
+          choice:field('page-choice').value.trim(),
+          reflection:field('page-reflection').value.trim(),
+          status:field('page-rest').checked ? 'rest' : 'work'
+        }
+      });
+      if (error) throw new Error(error.message);
+      rows = [{day:openedDay,record:data},...rows.filter(row => row.day !== openedDay)];
+      dirty = false;
+      updateCount();
+      message.textContent = '今日の１ページを保存しました。';
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+})();
+</script> 
 </html>
