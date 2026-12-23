@@ -93,23 +93,48 @@ const current = () => rows.find(row => row.day === today())?.record || {};
 function render() {
   const record = current();
   get('attendance').textContent = today() + ' ｜ ' +
-    [record.in && '出勤 ' + record.in, record.out && '退勤 ' + record.out].filter(Boolean).join('　');
-  const query = get('query').value.trim().normalize('NFKC').toLowerCase();
+    [record.in && '出勤 ' + record.in, record.out && '退勤 ' + record.out]
+      .filter(Boolean).join('　');
+
+  const normalize = value => String(value).normalize('NFKC').toLowerCase();
+  const query = normalize(get('query').value.trim());
   const results = get('results');
   results.replaceChildren();
-  for (const {day,record:r} of rows) {
-    const lines = [day, r.in && '出勤 '+r.in, r.out && '退勤 '+r.out,
-      r.today && '本日：'+r.today, r.review && '振り返り：'+r.review,
-      r.tomorrow && '明日：'+r.tomorrow, r.keywords,
-      ...(r.words || []).map(w => [w.term,w.meaning,w.keywords].filter(Boolean).join('　'))
+
+  if (!query) {
+    results.textContent = '探したい言葉や日付を入力してください。';
+    return;
+  }
+
+  for (const {day, record: r} of rows) {
+    const entries = [
+      r.in && '出勤 ' + r.in,
+      r.out && '退勤 ' + r.out,
+      r.today && '本日：' + r.today,
+      r.review && '振り返り：' + r.review,
+      r.tomorrow && '明日：' + r.tomorrow,
+      r.keywords,
+      ...(r.words || []).map(w =>
+        [w.term, w.meaning, w.keywords].filter(Boolean).join('　'))
     ].filter(Boolean);
-    if (!lines.join(' ').normalize('NFKC').toLowerCase().includes(query)) continue;
+
+    const matches = entries.filter(entry =>
+      normalize(day).includes(query) || normalize(entry).includes(query)
+    );
+    if (!matches.length) continue;
+
     const item = document.createElement('article');
-    const text = document.createElement('p');
-    text.textContent = lines.join('\\n');
-    item.append(text);
+    const heading = document.createElement('strong');
+    heading.textContent = day;
+    item.append(heading);
+    for (const match of matches) {
+      const line = document.createElement('p');
+      line.textContent = match;
+      item.append(line);
+    }
     results.append(item);
   }
+
   if (!results.children.length) results.textContent = '該当する記録はありません。';
 }
 async function refresh() {
